@@ -14,7 +14,7 @@ GitHub Actions for continuous integration.
 
 The shared action replaces Conda-first bootstrapping with `actions/setup-python` plus `astral-sh/setup-uv`, and enables one shared cache contract across workflows. New or modernized workflows should use it rather than hand-rolling Python setup.
 
-The current core PR gates (`sql.yml`, `synth.yml`, and `lint_sql.yml`) already use this helper, `synth_lint.yml` uses the same bootstrap for manual lint runs, the refreshed database integration workflows (`postgres.yml`, `mysql.yml`, `windows.yml`, and `bigquery.yml`) now follow the same Python 3.12 default/runtime contract, and `spark.yml` now does the same before layering on `actions/setup-java` plus `pyspark==3.5.0`. `synth.yml` installs local `sql` before local `synth` so cross-package pull requests exercise the checkout instead of resolving `smartnoise-sql` from PyPI.
+The current core PR gates (`sql.yml`, `synth.yml`, and `lint_sql.yml`) already use this helper, `synth_lint.yml` uses the same bootstrap for manual lint runs, the refreshed database integration workflows (`postgres.yml`, `mysql.yml`, and `windows.yml`) now follow the same Python 3.12 default/runtime contract, and `spark.yml` now does the same before layering on `actions/setup-java` plus `pyspark==3.5.0`. `synth.yml` installs local `sql` before local `synth` so cross-package pull requests exercise the checkout instead of resolving `smartnoise-sql` from PyPI.
 
 ### Example
 
@@ -79,7 +79,6 @@ The branch-protection API for `main` currently reports no required status-check 
 | `mysql.yml` | `MySQL Integration Tests` | `MySQL Integration Tests` | `pull_request`, `workflow_dispatch` | Uses a `mysql:8.0` service container |
 | `windows.yml` | `SQL on Pandas and LocalDB on Windows` | `SQL on Pandas and LocalDB on Windows` | `pull_request`, `workflow_dispatch` | Hosted Windows only |
 | `spark.yml` | `SQL on Spark` | `SQL on Spark` | `pull_request`, `workflow_dispatch` | Canonical Spark runtime is Python 3.12 + Temurin 17 |
-| `bigquery.yml` | `GCP BigQuery Integration Tests` | `GCP BigQuery Integration Tests` | `pull_request`, `workflow_dispatch` | Skips cleanly when required GCP secrets are unavailable |
 | `docs.yml` | `Test Documentation Build` | `Build docs` | `pull_request`, `workflow_dispatch` | Runs on docs and autodoc-relevant package changes |
 | `synth_lint.yml` | `Lint Synthesizers` | `Lint Synthesizers` | `workflow_dispatch` only | Manual-only until the remaining unrelated synth flake8 debt is cleaned up |
 | `samples-test.yml` | `Run Sample Notebooks` | `Sample notebooks` | `workflow_dispatch` only | Manual-only curated notebook smoke set |
@@ -101,34 +100,6 @@ The workflow installs local `sql` and `synth`, strips notebook self-install cell
 
 1. `synth_lint.yml` remains manual-only because the existing `synth/snsynth` tree still has unrelated flake8 debt; keeping it on demand preserves a useful modernization target without making unrelated PRs fail.
 2. `samples-test.yml` remains manual-only because the curated notebook smoke set is intentionally slower and less hermetic than the core package test gates, but still useful as an on-demand integration check.
-
-## BigQuery workflow secrets
-
-`bigquery.yml` now authenticates through `google-github-actions/auth@v3` and only runs the BigQuery integration path when all required secrets are present. On forks or other no-secret contexts, the job exits cleanly with a step-summary note instead of failing inside Terraform setup.
-
-For GitHub-hosted CI, configure these repository secrets:
-
-1. `GOOGLE_PROJECT_ID`
-2. `GOOGLE_REGION`
-3. `GOOGLE_BUCKET_NAME`
-4. Either `GOOGLE_WORKLOAD_IDENTITY_PROVIDER` plus `GOOGLE_SERVICE_ACCOUNT` (**preferred**), or `GOOGLE_APPLICATION_CREDENTIALS` with the service account key JSON
-
-The workflow prefers Workload Identity Federation when the provider and service account secrets are present, and otherwise falls back to the legacy service-account-key secret. In both cases, the auth action creates an ADC credentials file for Terraform and the BigQuery test harness.
-
-No other refreshed workflow currently requires repository secrets. The Postgres and MySQL jobs provision their own service-container credentials inside the runner, and the SQL, synth, Spark, docs, and notebook jobs rely only on repository contents.
-
-## BigQuery local secrets
-
-When running the BigQuery workflow locally with `act`, you will still need to supply GCP credentials in a `.secrets` file. The credentials are used to create the ephemeral testing environment in the cloud. You can see the template in [`.secrets-demo`](../../sql/tests/setup/bigquery/.secrets-demo). Duplicate that file, rename it to `.secrets`, and supply values for each variable.
-
-To generate the necessary GCP credentials:
-
-1. [Create a Service Account](https://cloud.google.com/iam/docs/creating-managing-service-accounts#creating)
-2. [Grant the Service Account](https://cloud.google.com/iam/docs/granting-changing-revoking-access#single-role) the `BigQuery Admin` and `Storage Admin` roles
-3. [Create a key](https://cloud.google.com/iam/docs/creating-managing-service-account-keys#creating) for the service account and download it as a `.json` file
-4. Remove line breaks from the `.json` contents and place the single-line value into `.secrets`
-
-With those values in place, you can trigger the CI pipeline locally with `act pull_request -W .github/workflows/bigquery.yml --secret-file "sql/.secrets"`
 
 ## Dependency maintenance
 

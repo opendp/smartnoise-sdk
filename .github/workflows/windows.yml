@@ -10,7 +10,6 @@ on:
       - "sql/pyproject.toml"
       - "!sql/tests/setup/postgres/**"
       - "!sql/tests/setup/mysql/**"
-      - "!sql/tests/setup/bigquery/**"
   workflow_dispatch:
 
 permissions:
