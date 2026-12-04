@@ -55,7 +55,7 @@ class TestGroupingClamp:
 def test_grouped_numeric_aggregate_uses_bounded_values(monkeypatch, row_privacy, clamp_columns):
     data = pd.DataFrame({
         "pid": [1, 1, 2, 3, 4],
-        "row_num": [1, 1, 3, 6, 9],
+        "row_num": [-11, -11, -8, 6, 9],
         "alias_1": [10] * 5,
         "keycount": [20] * 5,
         "sum_row_num": [30] * 5,
@@ -65,7 +65,7 @@ def test_grouped_numeric_aggregate_uses_bounded_values(monkeypatch, row_privacy,
         "clamp_columns": clamp_columns,
         "pid": {"type": "int", "private_id": not row_privacy},
         **{
-            name: {"type": "int", "lower": 3, "upper": 6}
+            name: {"type": "int", "lower": -8, "upper": 6}
             for name in ("row_num", "alias_1", "keycount", "sum_row_num")
         },
     }
@@ -74,9 +74,9 @@ def test_grouped_numeric_aggregate_uses_bounded_values(monkeypatch, row_privacy,
         privacy=Privacy(epsilon=1.0, delta=1e-5),
     )
     query = (
-        "SELECT row_num, alias_1, keycount, sum_row_num, SUM(row_num) AS total, "
+        "SELECT row_num, keycount, alias_1, sum_row_num, SUM(row_num) AS total, "
         "AVG(row_num) AS mean, VARIANCE(row_num) AS dispersion, STDDEV(row_num) AS deviation "
-        "FROM demo.readings GROUP BY row_num, alias_1, keycount, sum_row_num ORDER BY row_num"
+        "FROM demo.readings GROUP BY row_num, keycount, alias_1, sum_row_num ORDER BY row_num"
     )
     exact_query, _ = reader._rewrite(query)
     fields = [field.expression for field in exact_query.select.namedExpressions]
@@ -96,8 +96,8 @@ def test_grouped_numeric_aggregate_uses_bounded_values(monkeypatch, row_privacy,
         if isinstance(field, AggFunction) and field.name == "COUNT"
         and isinstance(field.expression, Column) and field.quantifier is None
     )
-    groups = [(label, 10, 20, 30) for label in (1, 3, 6, 9)]
-    values = [3, 3, 6, 6] if clamp_columns else [1, 3, 6, 9]
+    groups = [(label, 20, 10, 30) for label in (-11, -8, 6, 9)]
+    values = [-8, -8, 6, 6] if clamp_columns else [-11, -8, 6, 9]
     counts = [2 if row_privacy else 1, 1, 1, 1]
     exact_rows = reader.reader._execute_ast(exact_query)[1:]
     assert {
@@ -112,8 +112,8 @@ def test_grouped_numeric_aggregate_uses_bounded_values(monkeypatch, row_privacy,
 
     def identity_mechanisms(ast):
         mechanisms = get_mechanisms(ast)
-        assert mechanisms[sum_index].sensitivity == 6
-        assert mechanisms[square_index].sensitivity == 36
+        assert mechanisms[sum_index].sensitivity == 8
+        assert mechanisms[square_index].sensitivity == 64
         return [
             SimpleNamespace(
                 sensitivity=mech.sensitivity, epsilon=mech.epsilon, delta=mech.delta,
@@ -124,7 +124,13 @@ def test_grouped_numeric_aggregate_uses_bounded_values(monkeypatch, row_privacy,
         ]
 
     monkeypatch.setattr(reader, "_get_mechanisms", identity_mechanisms)
-    assert [tuple(row) for row in reader.execute(query)[1:]] == [
-        (*group, value * count, value, 0, 0)
-        for group, value, count in zip(groups, values, counts)
-    ]
+    for select_query, labels in [
+        (query, ["keycount", "alias_1"]),
+        (query.replace("keycount, alias_1", "keycount AS k, alias_1 AS a", 1), ["k", "a"]),
+    ]:
+        header, *rows = reader.execute(select_query)
+        assert header == ["row_num", *labels, "sum_row_num", "total", "mean", "dispersion", "deviation"]
+        assert [tuple(row) for row in rows] == [
+            (*group, value * count, value, 0, 0)
+            for group, value, count in zip(groups, values, counts)
+        ]

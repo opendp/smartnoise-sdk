@@ -508,7 +508,8 @@ class PrivateReader(Reader):
         if pre_aggregated is not None:
             exact_aggregates = self._check_pre_aggregated_columns(pre_aggregated, subquery)
         else:
-            exact_aggregates = self._get_reader(subquery)._execute_ast(subquery)
+            # DPSU indexes the source dataframe by the original grouping columns.
+            exact_aggregates = self._get_reader(_orig_query)._execute_ast(subquery)
 
         _accuracy = None
         if accuracy:

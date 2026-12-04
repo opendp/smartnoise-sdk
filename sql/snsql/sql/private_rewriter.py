@@ -181,14 +181,19 @@ class Rewriter:
         select = []
         for ne in query.select.namedExpressions:
             expr = ne.expression
+            name = ne.name
             is_grouping = False
             if query.agg is not None:
                 for ge in query.agg.groupingExpressions:
                     if expr == ge.expression:
                         is_grouping = True
-                        expr = Column(child_scope.push_name(ge.expression))
+                        binding = child_scope.push_name(ge.expression)
+                        if name is None and isinstance(expr, Column) and binding != expr.name:
+                            name = Identifier(ne.column_name())
+                        expr = Column(binding)
+                        break
             if is_grouping:
-                select.append(NamedExpression(ne.name, expr))
+                select.append(NamedExpression(name, expr))
             else:
                 select.append(self.rewrite_outer_named_expression(ne, child_scope))
 
