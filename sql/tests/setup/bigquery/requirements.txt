@@ -1,4 +1,0 @@
-google-cloud-bigquery
-google-cloud-bigquery-storage
-pandas
-db_dtypes
