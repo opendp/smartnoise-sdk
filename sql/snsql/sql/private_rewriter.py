@@ -1,5 +1,5 @@
-import random
-import string
+from copy import deepcopy
+
 from snsql._ast.expressions.string import CoalesceFunction
 
 from snsql.metadata import Metadata
@@ -202,129 +202,61 @@ class Rewriter:
         return Query(select, From(subquery), None, None, query.having, query.order, query.limit, metadata=self.metadata, privacy=self.privacy)
 
     def exact_aggregates(self, query):
-        child_scope = Scope()
+        # Bind the exact statistics to a single item-level projection. A group
+        # label and a numeric operand can refer to the same source column.
+        inputs = InputScope(query, self.options.clamp_columns)
+        sample = self.options.reservoir_sample and not self.options.row_privacy
+        if sample:
+            key = query.key_column.colname
+            inputs.push_name(Column(key), key)
 
+        group_by = deepcopy(query.agg)
+        if group_by:
+            for group in group_by.groupingExpressions:
+                inputs.bind(group.expression)
+
+        exact = []
         for ne in query.select.namedExpressions:
-            child_scope.push_name(ne.expression)
+            # AVG and VAR share operand nodes between their primitive aggregates.
+            # Give each projection its own tree before replacing column names.
+            expr = deepcopy(ne.expression)
+            inputs.bind(expr)
+            exact.append(NamedExpression(ne.name, expr))
 
-        select = [ne for ne in query.select.namedExpressions]
-        select = Select(None, select)
-
-        subquery = Query(
-            child_scope.select(), query.source, query.where, query.agg, None, None, None
-        )
-        if self.options.reservoir_sample and not self.options.row_privacy:
-            subquery = self.per_key_random(subquery)
-            subquery = [Relation(AliasedSubquery(subquery, Identifier("per_key_random")), None)]
-
-            filtered = Where(
-                BooleanCompare(
-                    Column("per_key_random.row_num"),
-                    Op("<="),
-                    Literal(str(self.options.max_contrib), self.options.max_contrib),
-                )
-            )
-            return Query(select, From(subquery), filtered, query.agg, None, None, None)
+        if not inputs.expressions:
+            # COUNT(*) still needs one input row per source row.
+            inputs.push_name(AllColumns(), "*")
+        items = Query(inputs.select(), query.source, query.where, None, None, None, None)
+        filtered = None
+        if sample:
+            ordinal = inputs.available_name("row_num")
+            items = self.per_key_random(items, key, ordinal)
+            alias = "per_key_random"
+            limit = Literal(str(self.options.max_contrib), self.options.max_contrib)
+            filtered = Where(BooleanCompare(Column(f"{alias}.{ordinal}"), Op("<="), limit))
         else:
-            subquery = self.per_key_clamped(subquery)
-            subquery = [Relation(AliasedSubquery(subquery, Identifier("per_key_all")), None)]
-            return Query(select, From(subquery), None, query.agg, None, None, None)
+            alias = "per_key_all"
+        if group_by:
+            # GROUP BY must resolve input columns even on engines that prefer
+            # SELECT aliases (for example, a dimension named "keycount").
+            for col in group_by.find_nodes(Column):
+                col.name = f"{alias}.{col.name}"
+        source = From([Relation(AliasedSubquery(items, Identifier(alias)), None)])
+        return Query(Select(None, exact), source, filtered, group_by, None, None, None)
 
-    def per_key_random(self, query):
-        key_col = query.key_column
+    def per_key_random(self, items, key, ordinal):
+        row_number = RankingFunction(
+            FuncName("ROW_NUMBER"),
+            OverClause(Column(key), Order([SortItem(BareFunction(FuncName("RANDOM")), None)])),
+        )
+        ranked = Select(None, [
+            NamedExpression(None, AllColumns()),
+            NamedExpression(Identifier(ordinal), row_number),
+        ])
+        alias = "clamped" if self.options.clamp_columns else "not_clamped"
+        source = From([Relation(AliasedSubquery(items, Identifier(alias)), None)])
+        return Query(ranked, source, None, None, None, None, None)
 
-        select = [
-                NamedExpression(None, AllColumns()),
-                NamedExpression(
-                    Identifier("row_num"),
-                    RankingFunction(FuncName("ROW_NUMBER"),
-                                    OverClause(
-                                        Column(key_col.colname),
-                                        Order([
-                                            SortItem(BareFunction(FuncName("RANDOM")), None)
-                                            ])
-                                    ),
-                    ),
-                ),
-            ]
-        select = Select(None, select)
-
-        subquery = self.per_key_clamped(query)
-        subquery = [
-            Relation(AliasedSubquery(subquery, Identifier("clamped" if self.options.clamp_columns else "not_clamped")), None)
-        ]
-
-        return Query(select, From(subquery), None, None, None, None, None)
-
-    def per_key_clamped(self, query):
-        child_scope = Scope()
-        if self.options.reservoir_sample and not self.options.row_privacy:
-            key_col = query.key_column
-            child_scope.push_name(Column(key_col.colname), key_col.colname)
-        relations = query.source.relations
-        select = [
-                self.clamp_expression(ne, relations, child_scope, query, self.options.clamp_columns)
-                for ne in query.select.namedExpressions
-            ]
-        select = Select(None, select)
-        if not child_scope.expressions:
-            # nothing is selected, may be lone COUNT(*)
-            if len(select.namedExpressions) == 1:
-                expr = select.namedExpressions[0].expression
-                if isinstance(expr, AggFunction) and expr.name == 'COUNT' and isinstance(expr.expression, AllColumns):
-                    table = expr.expression.table
-                    alias = '*' if table is None else '*_' + str(table)
-                    child_scope.push_name(AllColumns(), alias)
-        subquery = Query(child_scope.select(), query.source, query.where, None, None, None, None)
-        return subquery
-
-    def clamp_expression(self, ne, relations, scope, query, do_clamp=True):
-        """
-            Lookup the expression referenced in each named expression and
-            write a clamped select for it, using the schema
-        """
-        def bounds_clamp(colname):
-            if not do_clamp:
-                return None, None
-            if query.agg:
-                grouping_colnames = [col.name for col in query.agg.groupedColumns()]
-                if colname in grouping_colnames:
-                    return None, None
-            lower = None
-            upper = None
-            sym = col.symbol(relations)
-            if sym.valtype in ["float", "int"] and not sym.unbounded:
-                lower = sym.lower
-                upper = sym.upper
-            if lower is None or upper is None or sym.is_key:
-                return None, None
-            return lower, upper
-
-        exp = ne.expression
-        cols = exp.find_nodes(Column)
-        if type(exp) is Column:
-            cols += [exp]
-        for col in cols:
-            sym = col.symbol(relations)
-            missing = sym.missing_value if hasattr(sym, 'missing_value') else None
-            colname = col.name
-            column_expression = Column(colname)
-            if missing is not None:
-                column_expression = CoalesceFunction([Column(colname), Literal(missing)])
-            lower, upper = bounds_clamp(colname)
-            if lower is None:
-                ce_name = scope.push_name(column_expression, str(colname))
-            else:
-                when_min = WhenExpression(
-                    BooleanCompare(column_expression, Op("<"), Literal(lower)), Literal(lower)
-                    )
-                when_max = WhenExpression(
-                    BooleanCompare(column_expression, Op(">"), Literal(upper)), Literal(upper)
-                    )
-                cexpr = CaseExpression(None, [when_min, when_max], column_expression)
-                ce_name = scope.push_name(cexpr, str(colname))
-            col.name = ce_name
-        return ne
 
 class Scope:
     """
@@ -346,49 +278,65 @@ class Scope:
             ],
         )
 
+    def available_name(self, proposed):
+        # SQL backends and post-processing can fold case and strip quoting.
+        used = {str(name).strip('"[]`').casefold() for name in self.expressions}
+        candidate = proposed
+        suffix = 0
+        # A source-qualified expression name cannot be used as a derived alias.
+        while "." in candidate or str(candidate).strip('"[]`').casefold() in used:
+            suffix += 1
+            candidate = f"alias_{suffix}"
+        return candidate
+
     def push_name(self, expression, proposed=None):
-        """
-            Returns a named expression from an expression, using
-            an existing name if already provided in this scope,
-            or generating a new name and adding to the names
-            dictionary if the expression does not exist in scope.
-        """
-        # see if the proposed name is taken
-        if proposed is not None:
-            if proposed in self.expressions:
-                if self.expressions[proposed] == expression:
-                    return proposed
-                else:
-                    pass
-            else:
-                self.expressions[proposed] = expression
-                return proposed
+        for name, existing in self.expressions.items():
+            if existing == expression:
+                return name
+        name = self.available_name(proposed if proposed is not None else expression.symbol_name())
+        self.expressions[name] = expression
+        return name
 
-        # see if the expression has been used
-        names = []
-        for name in self.expressions.keys():
-            if self.expressions[name] == expression:
-                names.append(name)
-        if len(names) > 0:
-            return names[0]
 
-        # see if the expression has been used under the symbol name
-        proposed = expression.symbol_name()
-        if proposed in self.expressions:
-            if self.expressions[proposed] == expression:
-                return proposed
-            else:
-                pass
-        else:
-            self.expressions[proposed] = expression
-            return proposed
+class InputScope(Scope):
+    """Item-level projections used by grouping, sampling and aggregation."""
 
-        # Expression hasn't been used, but name is taken. Generate random.
-        while not proposed in self.expressions:
-            proposed = "".join(random.choice(string.ascii_letters) for i in range(7))
+    def __init__(self, query, clamp_columns):
+        super().__init__()
+        self.relations = query.source.relations
+        self.clamp_columns = clamp_columns
+        self.grouped_columns = {
+            col.symbol(self.relations) for col in query.agg.groupedColumns()
+        } if query.agg else set()
+        self.bindings = {}
 
-        self.expressions[proposed] = expression
-        return proposed
+    def bind(self, expr):
+        is_sum = isinstance(expr, AggFunction) and expr.name == "SUM"
+        columns = [expr] if isinstance(expr, Column) else expr.find_nodes(Column)
+        # Resolve all source names before mutating either side of a shared x*x.
+        names = [self.input_name(col, is_sum) for col in columns]
+        for col, name in zip(columns, names):
+            col.name = name
+
+    def input_name(self, col, is_sum):
+        sym = col.symbol(self.relations)
+        needs_bounds = is_sum if sym in self.grouped_columns else not sym.is_key
+        bounded = (self.clamp_columns and needs_bounds
+                   and sym.valtype in ("float", "int") and not sym.unbounded)
+        binding = (sym, bounded)
+        if binding not in self.bindings:
+            operand = Column(col.name)
+            if sym.missing_value is not None:
+                operand = CoalesceFunction([operand, Literal(sym.missing_value)])
+            if bounded:
+                lower, upper = Literal(sym.lower), Literal(sym.upper)
+                operand = CaseExpression(None, [
+                    WhenExpression(BooleanCompare(operand, Op("<"), lower), lower),
+                    WhenExpression(BooleanCompare(operand, Op(">"), upper), upper),
+                ], operand)
+            _, name = self.relations[0].split_alias(col.name)
+            self.bindings[binding] = self.push_name(operand, name)
+        return self.bindings[binding]
 
 
 class RewriterOptions:
