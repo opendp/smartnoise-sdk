@@ -129,6 +129,9 @@ class Query(SqlRel):
                             if _symbol.is_key_count:
                                 mech.delta = delta
                             _symbol.mechanism = mech
+                    if (isinstance(ne.expression, AggFunction) and ne.expression.name == "SUM"
+                            and _symbol.mechanism is None):
+                        raise ValueError(f"Cannot release private SUM {name} without a noise mechanism")
 
                 _symbols.append(_symbol)
 
