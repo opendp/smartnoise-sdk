@@ -1,3 +1,6 @@
+import math
+
+from snsql._ast.ast import TableColumn
 from snsql._ast.tokens import *
 
 """
@@ -136,5 +139,26 @@ class CoalesceFunction(SqlExpr):
             return eval[0]
     def symbol(self, relations):
         symbols = [e.symbol(relations) for e in self.expressions]
+        if len(symbols) == 2:
+            column, fallback = symbols
+            if (isinstance(column, TableColumn) and column.type() in ("int", "float")
+                    and isinstance(fallback, Literal) and type(fallback.value) in (int, float)):
+                if not math.isfinite(fallback.value):
+                    raise ValueError("Numeric imputation requires a finite replacement")
+                return FixedNumericImputation(symbols)
         return CoalesceFunction(symbols)
+
+
+class FixedNumericImputation(CoalesceFunction):
+    """Resolved COALESCE of a numeric source column and a fixed numeric literal."""
+
+    def type(self):
+        column, fallback = self.expressions
+        return "float" if "float" in (column.type(), fallback.type()) else "int"
+
+    def sensitivity(self):
+        column, fallback = self.expressions
+        # Under add/remove adjacency the imputed row can contribute the entire
+        # replacement. This bound also holds if the SQL plan subsequently clamps it.
+        return max(column.sensitivity(), abs(fallback.value))
 
