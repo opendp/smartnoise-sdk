@@ -30,6 +30,18 @@ class TestDPSU:
         assert final_df is not None
         assert(len(final_df["group_cols"][0]) == 1)
 
+    def test_execution_preprocesses_source_grouping_columns(self, monkeypatch):
+        sample = df.head(4)
+        reader = from_df(sample, metadata=schema, privacy=Privacy(epsilon=1.0, delta=1e-5))
+
+        def get_reader(source_query):
+            prepared = preprocess_df_from_query(schema, sample, str(source_query))
+            assert prepared["group_cols"].tolist() == [[value] for value in sample["ngram"]]
+            return reader.reader
+
+        monkeypatch.setattr(reader, "_get_reader", get_reader)
+        reader.execute("SELECT ngram, COUNT(*) AS n FROM reddit.reddit GROUP BY ngram")
+
     @pytest.mark.skip("strange error in CI")
     def test_run_dpsu(self):
         query = "SELECT ngram, COUNT(*) FROM reddit.reddit GROUP BY ngram"
