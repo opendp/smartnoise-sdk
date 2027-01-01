@@ -550,7 +550,7 @@ class MWEMSynthesizer(Synthesizer):
         """
         histograms = []
         transformer = getattr(self, "_transformer", None)
-        cardinality = transformer.cardinality if transformer is not None else []
+        cardinality = getattr(transformer, "cardinality", None)
         for split in splits:
             split_data = data[:, split]
             dims_sizes = []
@@ -559,15 +559,17 @@ class MWEMSynthesizer(Synthesizer):
             for index, column in zip(split, split_data.T):
                 size = cardinality[index] if cardinality else None
                 if size is None:
-                    # Raw inputs and pass-through transformers have no declared bins.
+                    # Raw inputs have no declared category range.
                     min_c, max_c = min(column), max(column)
                     size = int(max_c - min_c + 1)
                     nonzero_start |= min_c > 0
                     ranges.append(None)
                 else:
-                    # Center each bin on its category index, even at empty edges.
+                    # Keep empty edge bins centered on category indices.
                     if np.any((column < 0) | (column >= size)):
-                        raise ValueError("Category index outside the transformer domain.")
+                        raise ValueError(
+                            "Category index outside the transformer domain."
+                        )
                     min_c, max_c = 0, size - 1
                     ranges.append((-0.5, size - 0.5))
                 self.mins_maxes[str(index)] = (min_c, max_c)
@@ -578,7 +580,9 @@ class MWEMSynthesizer(Synthesizer):
             dimensionality = np.prod(dims_sizes)
             if dimensionality > 1e8:
                 warnings.warn(f"Dimensionality of histogram is {dimensionality:,}, consider using splits.")
-            histogram, bins = np.histogramdd(split_data, bins=dims_sizes, range=ranges)
+            histogram, bins = np.histogramdd(
+                split_data, bins=dims_sizes, range=ranges
+            )
             # Return histogram, dimensions
             h = Histogram(histogram, dims_sizes, bins, split)
             histograms.append(h)

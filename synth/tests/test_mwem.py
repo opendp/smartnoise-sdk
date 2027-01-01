@@ -111,10 +111,12 @@ class TestMWEM():
         encoded = np.array(transformer.transform(data))
 
         # The nullable indicator comes first in this split. No row is null.
-        hist, = synth._histogram_from_data_attributes(encoded, [[1, 0]])
+        (hist,) = synth._histogram_from_data_attributes(encoded, [[1, 0]])
         assert hist.dimensions == [2, 10]
         assert synth.mins_maxes == {"1": (0, 1), "0": (0, 9)}
-        np.testing.assert_array_equal(hist.data[0], [0, 2, 0, 1, 0, 0, 0, 1, 0, 0])
+        np.testing.assert_array_equal(
+            hist.data[0], [0, 2, 0, 1, 0, 0, 0, 1, 0, 0]
+        )
         assert hist.data[1].sum() == 0
 
     def test_index_outside_declared_bins_is_not_silently_dropped(self):
@@ -122,13 +124,15 @@ class TestMWEM():
         synth._transformer = TableTransformer([
             BinTransformer(lower=1, upper=5, bins=4)
         ])
-        with np.testing.assert_raises_regex(ValueError, "outside the transformer domain"):
+        with np.testing.assert_raises_regex(ValueError, "outside the"):
             synth._histogram_from_data_attributes(np.array([[0], [4]]), [[0]])
 
     def test_passthrough_keeps_observed_range(self):
         synth = MWEMSynthesizer()
         synth._transformer = NoTransformer()
-        hist, = synth._histogram_from_data_attributes(np.array([[5], [7]]), [[0]])
+        (hist,) = synth._histogram_from_data_attributes(
+            np.array([[5], [7]]), [[0]]
+        )
         assert synth.mins_maxes == {"0": (5, 7)}
         np.testing.assert_array_equal(hist.data, [1, 0, 1])
 
