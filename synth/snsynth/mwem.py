@@ -549,34 +549,40 @@ class MWEMSynthesizer(Synthesizer):
         :rtype: np.ndarray, np.shape, np.ndarray
         """
         histograms = []
+        transformer = getattr(self, "_transformer", None)
+        cardinality = getattr(transformer, "cardinality", None)
         for split in splits:
             split_data = data[:, split]
-            mins_data = []
-            maxs_data = []
             dims_sizes = []
-            # Transpose for column wise iteration
-            for i, column in enumerate(split_data.T):
-                min_c = min(column)
-                max_c = max(column)
-                # TODO: just use integer bins and assume 0 base
-                mins_data.append(min_c)
-                maxs_data.append(max_c)
-                # Dimension size (number of bins)
-                bin_count = int(max_c - min_c + 1)
-                # Here we track the min and max for the column,
-                # for sampling
-                self.mins_maxes[str(split[i])] = (min_c, max_c)
-                self.scale[str(split[i])] = 1
-                dims_sizes.append(bin_count)
-            # Produce an N,D dimensional histogram, where
-            # we pre-specify the bin sizes to correspond with
-            # our ranges above
-            if any([a > 0 for a in mins_data]):
+            ranges = []
+            nonzero_start = False
+            for index, column in zip(split, split_data.T):
+                size = cardinality[index] if cardinality else None
+                if size is None:
+                    # Raw inputs have no declared category range.
+                    min_c, max_c = min(column), max(column)
+                    size = int(max_c - min_c + 1)
+                    nonzero_start |= min_c > 0
+                    ranges.append(None)
+                else:
+                    # Keep empty edge bins centered on category indices.
+                    if np.any((column < 0) | (column >= size)):
+                        raise ValueError(
+                            "Category index outside the transformer domain."
+                        )
+                    min_c, max_c = 0, size - 1
+                    ranges.append((-0.5, size - 0.5))
+                self.mins_maxes[str(index)] = (min_c, max_c)
+                self.scale[str(index)] = 1
+                dims_sizes.append(size)
+            if nonzero_start:
                 warnings.warn("Data should be preprocessed to have 0 based indices.")
             dimensionality = np.prod(dims_sizes)
             if dimensionality > 1e8:
                 warnings.warn(f"Dimensionality of histogram is {dimensionality:,}, consider using splits.")
-            histogram, bins = np.histogramdd(split_data, bins=dims_sizes)
+            histogram, bins = np.histogramdd(
+                split_data, bins=dims_sizes, range=ranges
+            )
             # Return histogram, dimensions
             h = Histogram(histogram, dims_sizes, bins, split)
             histograms.append(h)

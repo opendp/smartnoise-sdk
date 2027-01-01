@@ -6,6 +6,7 @@ import pandas as pd
 
 from snsynth.mwem import MWEMSynthesizer
 from snsynth.mwem import MWEMSynthesizer as ShortMWEMSynthesizer
+from snsynth.transform import BinTransformer, NoTransformer, TableTransformer
 
 git_root_dir = subprocess.check_output("git rev-parse --show-toplevel".split(" ")).decode("utf-8").strip()
 
@@ -98,6 +99,42 @@ class TestMWEM():
         one_dims = synth._histogram_from_data_attributes(test_data,np.array([np.array([0]),np.array([1]),np.array([2])]))
         assert three_dims[0].dimensions == [3,3,3]
         assert one_dims[0].dimensions == [3]
+
+    def test_declared_bins_survive_empty_edges_and_reordered_splits(self):
+        transformer = TableTransformer([
+            BinTransformer(lower=0, upper=100, bins=10, nullable=True)
+        ])
+        data = np.array([[15], [15], [35], [75]])
+        transformer.fit(data)
+        synth = MWEMSynthesizer()
+        synth._transformer = transformer
+        encoded = np.array(transformer.transform(data))
+
+        # The nullable indicator comes first in this split. No row is null.
+        (hist,) = synth._histogram_from_data_attributes(encoded, [[1, 0]])
+        assert hist.dimensions == [2, 10]
+        assert synth.mins_maxes == {"1": (0, 1), "0": (0, 9)}
+        np.testing.assert_array_equal(
+            hist.data[0], [0, 2, 0, 1, 0, 0, 0, 1, 0, 0]
+        )
+        assert hist.data[1].sum() == 0
+
+    def test_index_outside_declared_bins_is_not_silently_dropped(self):
+        synth = MWEMSynthesizer()
+        synth._transformer = TableTransformer([
+            BinTransformer(lower=1, upper=5, bins=4)
+        ])
+        with np.testing.assert_raises_regex(ValueError, "outside the"):
+            synth._histogram_from_data_attributes(np.array([[0], [4]]), [[0]])
+
+    def test_passthrough_keeps_observed_range(self):
+        synth = MWEMSynthesizer()
+        synth._transformer = NoTransformer()
+        (hist,) = synth._histogram_from_data_attributes(
+            np.array([[5], [7]]), [[0]]
+        )
+        assert synth.mins_maxes == {"0": (5, 7)}
+        np.testing.assert_array_equal(hist.data, [1, 0, 1])
 
     def test_reorder(self):
         synth = MWEMSynthesizer(3., split_factor=3)
