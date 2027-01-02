@@ -113,7 +113,6 @@ class AIMSynthesizer(Synthesizer):
             raise ValueError("Cardinality and column names must be the same length.")
 
         domain = Domain(colnames, cards)
-        self.num_rows = len(data)
 
         self.rho = 0.0 if self.delta == 0.0 else cdp_rho(self.epsilon, self.delta)
 
@@ -125,6 +124,14 @@ class AIMSynthesizer(Synthesizer):
         self.AIM(data, workload)
 
     def sample(self, samples=None):
+        """
+        Sample rows from the fitted model.
+
+        :param samples: Number of rows to generate. Defaults to a row count
+            estimated from the noisy measurements, so it can differ from the
+            number of rows in the private data.
+        :type samples: int, optional
+        """
         if samples is None:
             samples = self.num_rows
         data = self.synthesizer.synthetic_data(rows=samples)
@@ -222,6 +229,7 @@ class AIMSynthesizer(Synthesizer):
             print("Estimating marginals")
 
         self.synthesizer = model
+        self.num_rows = round(float(model.total))
 
     def get_errors(self, data: Dataset, workload):
         errors = []

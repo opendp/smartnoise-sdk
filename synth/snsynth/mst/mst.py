@@ -92,13 +92,20 @@ class MSTSynthesizer(Synthesizer):
             raise ValueError("Cardinality and column names must be the same length.")
 
         domain = Domain(colnames, cards)
-        self.num_rows = len(data)
 
         data = Dataset(pd.DataFrame(train_data, columns=colnames).values, domain=domain)
 
         self.MST(data, self.epsilon, self.delta)
 
     def sample(self, samples=None):
+        """
+        Sample rows from the fitted model.
+
+        :param samples: Number of rows to generate. Defaults to a row count
+            estimated from the noisy measurements, so it can differ from the
+            number of rows in the private data.
+        :type samples: int, optional
+        """
         if samples is None:
             samples = self.num_rows
         data = self.synthesizer.synthetic_data(rows=samples)
@@ -110,10 +117,13 @@ class MSTSynthesizer(Synthesizer):
         rho = cdp_rho(epsilon, delta)
         sigma = np.sqrt(3/(2*rho))
         cliques = [(col,) for col in data.domain]
-        total = len(data.df)
         if self.verbose:
             print("Getting cliques")
         log1 = self.measure(data, cliques, sigma)
+        # The exact row count is private, so estimate it from the noisy one-way
+        # marginals. compress_domain rescales merged cells, so do this first.
+        total = float(estimation.minimum_variance_unbiased_total(log1))
+        self.num_rows = round(total)
         data, log1, undo_compress_fn = self.compress_domain(data, log1)
 
         # Here's the decompress function
@@ -123,7 +133,7 @@ class MSTSynthesizer(Synthesizer):
         log2 = self.measure(data, cliques, sigma)
         if self.verbose:
             print("Estimating marginals")
-        est = estimation.mirror_descent(data.domain, log1+log2, known_total=float(total), iters=5000, marginal_oracle=marginal_oracles.message_passing_stable)
+        est = estimation.mirror_descent(data.domain, log1+log2, known_total=total, iters=5000, marginal_oracle=marginal_oracles.message_passing_stable)
 
         # Here's the synthesizer
 
@@ -188,7 +198,7 @@ class MSTSynthesizer(Synthesizer):
         return prng.choice(q.size, p=probas)
 
     def select(self, data, rho, measurement_log, total, cliques=[]):
-        est = estimation.mirror_descent(data.domain, measurement_log, known_total=float(total), iters=1000, marginal_oracle=marginal_oracles.message_passing_stable)
+        est = estimation.mirror_descent(data.domain, measurement_log, known_total=total, iters=1000, marginal_oracle=marginal_oracles.message_passing_stable)
 
         weights = {}
         candidates = list(itertools.combinations(data.domain.attrs, 2))
